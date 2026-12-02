@@ -62,3 +62,10 @@ desktop.ini
 
 # --- Логи и отладочная информация ---
 *.log
+
+# --- Python ---
+__pycache__/
+*.pyc
+*.pyo
+*.db
+.env
