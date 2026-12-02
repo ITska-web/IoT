@@ -46,3 +46,11 @@ class GatewayState(Base):
     last_seen = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     is_online = Column(Boolean, default=True)
     last_incident = Column(String, nullable=True)
+
+class Incident(Base):
+    __tablename__ = "incidents"
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    timestamp = Column(DateTime, default=datetime.utcnow, index=True)
+    severity = Column(String(16))  # WARNING / CRITICAL
+    type = Column(String(32))
+    message = Column(String(255))

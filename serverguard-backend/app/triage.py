@@ -43,7 +43,7 @@ class TriageEngine:
             incidents.append(f"⚠️ ТЕЛЕМЕТРИЯ: Нет радиосвязи с датчиком стойки ({data.rack_node_mac}).")
         else:
             # Сервер сам вычисляет Дельту
-            delta_t = (data.temp_out - data.temp_in) if (data.temp_in > -50 and data.temp_out > -50) else 0.0
+            delta_t = round((data.temp_out - data.temp_in), 1) if (data.temp_in > -50 and data.temp_out > -50) else 0.0
 
             # Сверка выдува с порогом max_temp_out
             if data.temp_out >= cfg.max_temp_out:
