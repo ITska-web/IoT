@@ -87,6 +87,8 @@ inline void getLatestRackNodeData(RackNodeData &outData) {
 
     bool timedOut = !hasPacket || ((millis() - lastRecvMs) > ESPNOW_TIMEOUT_MS);
     if (timedOut) {
-        outData.online = false;
+        outData.online   = false;
+        outData.temp_in  = -127.0f;
+        outData.temp_out = -127.0f;
     }
 }

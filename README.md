@@ -58,7 +58,7 @@
 ---
 
 ### Этап 3. Команда привязки и синхронизации (`POST /api/sync`)
-Сразу после получения IP по DHCP MAIN-шлюз отправляет на Backend-сервер стартовый пакет регистрации (без пороговых значений!):
+Сразу после получения IP по DHCP MAIN-шлюз отправляет на Backend-сервер стартовый пакет регистрации (строго плоский JSON без пороговых значений):
 
 **Запрос от MAIN-шлюза к Backend (`POST /api/sync`):**
 ```json
@@ -66,14 +66,7 @@
   "event": "gateway_sync",
   "gateway_mac": "34:85:18:A1:B2:C3",
   "gateway_ip": "192.168.1.45",
-  "local_sensors": ["voltage_220v", "dht11_room_temp", "dht11_room_hum"],
-  "discovered_nodes": [
-    {
-      "node_mac": "A0:B1:C2:D3:E4:F5",
-      "sensors": ["ds18b20_in", "ds18b20_out"],
-      "online": true
-    }
-  ]
+  "gateway_rssi": -55
 }
 ```
 
@@ -81,38 +74,29 @@
 ```json
 {
   "status": "synced",
-  "config": {
-    "send_interval_s": 10,
-    "ping_target_ip": "192.168.1.50",
-    "ping_internet_ip": "8.8.8.8"
-  }
+  "interval_s": 10,
+  "ping_target_ip": "192.168.1.50"
 }
 ```
 
 ---
 
 ### Этап 4. Рабочая отправка телеметрии (`POST /api/telemetry`)
-Отправляется планово каждые `send_interval_s` секунд (по умолчанию `10 сек`) ИЛИ **мгновенно вне очереди (за 100 мс)** при изменении статуса розетки `power_220v` (`emergency: true`):
+Отправляется планово каждые `interval_s` секунд (по умолчанию `10 сек`) ИЛИ **мгновенно вне очереди ($\le 100$ мс)** при изменении статуса розетки `power_220v` (`emergency: true`). Неисправные/недоступные датчики передаются со значениями `-127.0` (температура) или `-1.0` (влажность), которые сервер преобразует в `null`.
 
 ```json
 {
   "gateway_mac": "34:85:18:A1:B2:C3",
+  "rack_node_mac": "A0:B1:C2:D3:E4:F5",
   "emergency": false,
   "power_220v": true,
   "room_temp": 21.5,
   "room_humidity": 42.0,
-  "pings": {
-    "router": true,
-    "target_server": true,
-    "internet": true
-  },
-  "nodes": [
-    {
-      "node_mac": "A0:B1:C2:D3:E4:F5",
-      "online": true,
-      "temp_in": 22.4,
-      "temp_out": 35.1
-    }
-  ]
+  "rack_online": true,
+  "temp_in": 22.4,
+  "temp_out": 35.1,
+  "ping_router": true,
+  "ping_server": true,
+  "ping_internet": true
 }
 ```
