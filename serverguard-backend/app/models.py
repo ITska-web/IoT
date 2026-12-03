@@ -1,56 +1,46 @@
-from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime
+from sqlalchemy.orm import declarative_base
+from sqlalchemy import Column, Integer, Float, Boolean, String, DateTime
 from datetime import datetime, timezone
-from app.database import Base
 
-class SystemConfig(Base):
-    """Единый источник истины (Single Source of Truth) для порогов и правил."""
-    __tablename__ = "system_config"
+Base = declarative_base()
 
-    id = Column(Integer, primary_key=True, default=1)
-    send_interval_s = Column(Integer, default=10)
-    ping_target_ip = Column(String, default="192.168.1.50")    # Сервер PWS
-    ping_internet_ip = Column(String, default="8.8.8.8")
-    
-    # Пороги температур (живут ТОЛЬКО здесь, не на ESP32!)
-    max_room_temp = Column(Float, default=28.0)
-    max_temp_in = Column(Float, default=27.0)
-    max_temp_out = Column(Float, default=45.0)
-    max_delta_t = Column(Float, default=15.0)
-    min_humidity = Column(Float, default=20.0)
-    max_humidity = Column(Float, default=80.0)
-
-
-class TelemetryLog(Base):
-    """История телеметрии для графиков Андрея."""
-    __tablename__ = "telemetry_logs"
+class Telemetry(Base):
+    __tablename__ = "telemetry"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-    power_220v = Column(Boolean, nullable=False)
-    room_temp = Column(Float)
-    room_humidity = Column(Float)
-    rack_temp_in = Column(Float)
-    rack_temp_out = Column(Float)
-    delta_t = Column(Float)
+    timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
+    gateway_mac = Column(String(32), index=True)
+    power_220v = Column(Boolean)
+    battery_v = Column(Float, nullable=True)
+    room_temp = Column(Float, nullable=True)
+    room_humidity = Column(Float, nullable=True)
+    rack_node_mac = Column(String(32), nullable=True)
+    rack_online = Column(Boolean, default=False)
+    temp_in = Column(Float, nullable=True)
+    temp_out = Column(Float, nullable=True)
+    delta_t = Column(Float, nullable=True)
     ping_router = Column(Boolean)
     ping_server = Column(Boolean)
     ping_internet = Column(Boolean)
 
+class Config(Base):
+    __tablename__ = "config"
 
-class GatewayState(Base):
-    """Текущее живое состояние шлюза (для Heartbeat и дашборда)."""
-    __tablename__ = "gateway_state"
-
-    gateway_mac = Column(String, primary_key=True)
-    gateway_ip = Column(String)
-    last_seen = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-    is_online = Column(Boolean, default=True)
-    last_incident = Column(String, nullable=True)
+    id = Column(Integer, primary_key=True)
+    send_interval_s = Column(Integer, default=10)
+    ping_target_ip = Column(String(64), default="192.168.1.50")
+    max_room_temp = Column(Float, default=28.0)
+    min_humidity = Column(Float, default=20.0)
+    max_humidity = Column(Float, default=80.0)
+    max_temp_in = Column(Float, default=28.0)
+    max_temp_out = Column(Float, default=45.0)
+    max_delta_t = Column(Float, default=15.0)
 
 class Incident(Base):
     __tablename__ = "incidents"
+
     id = Column(Integer, primary_key=True, autoincrement=True)
-    timestamp = Column(DateTime, default=datetime.utcnow, index=True)
-    severity = Column(String(16))  # WARNING / CRITICAL
-    type = Column(String(32))
+    timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
+    severity = Column(String(16))  # WARNING, CRITICAL
+    type = Column(String(32))      # POWER_LOSS, OVERHEAT, PWS_DOWN, etc.
     message = Column(String(255))
