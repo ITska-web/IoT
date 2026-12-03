@@ -15,11 +15,10 @@ from app.schemas import (
     TelemetryInSchema, ConfigUpdateSchema, StatusResponseSchema,
     HistoryPointSchema, IncidentOutSchema, SyncRequestSchema, SyncResponseSchema
 )
-from app.triage import evaluate_triage, send_telegram, _previous_active_incidents
+from app.triage import evaluate_triage, send_telegram, triage_state
 
 _gateway_was_online: Optional[bool] = None
 
-# Пункт 6: Фоновый воркер Heartbeat (> 30 сек)
 async def heartbeat_watchdog():
     global _gateway_was_online
     print("[WATCHDOG] 🐕 Фоновый воркер контроля пульса запущен (>30 с)")
@@ -48,7 +47,7 @@ async def heartbeat_watchdog():
 
                 if _gateway_was_online is True and not is_online:
                     _gateway_was_online = False
-                    msg = f"🚨 ПОТЕРЯ СВЯЗИ: Шлюз ServerGuard молчит {diff_sec} с (порог {threshold_sec} с)! Возможен блэкаут."
+                    msg = f"🚨 ПОТЕРЯ СВЯЗИ: Шлюз ServerGuard молчит {diff_sec} с (порог {threshold_sec} с)!"
                     db.add(Incident(severity="CRITICAL", type="GATEWAY_OFFLINE", message=msg))
                     await db.commit()
                     await send_telegram(f"<b>{msg}</b>")
@@ -89,66 +88,52 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="ServerGuard IoT Backend API", version="1.0.0", lifespan=lifespan)
 
-# Пункт 3: CORS с явными адресами фронтенда
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_list,
-    allow_credentials=True,
+    allow_credentials=settings.allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Пункт 4: Авторизация опциональна в dev-режиме (если SERVERGUARD_API_KEY пустой в .env)
 async def verify_api_key(x_api_key: Optional[str] = Header(None)):
-    if not settings.SERVERGUARD_API_KEY:
-        return  # В dev-режиме ключ не требуется
-    if x_api_key != settings.SERVERGUARD_API_KEY:
-        raise HTTPException(status_code=403, detail="Доступ запрещен: неверный X-API-Key")
+    if not settings.SERVERGUARD_API_KEY or not settings.SERVERGUARD_API_KEY.strip():
+        raise HTTPException(
+            status_code=500,
+            detail="SERVERGUARD_API_KEY не задан в конфигурации (.env)"
+        )
+    if not x_api_key or x_api_key != settings.SERVERGUARD_API_KEY:
+        raise HTTPException(
+            status_code=403, 
+            detail="Доступ запрещен: отсутствует или неверен X-API-Key"
+        )
 
 @app.get("/health")
 async def healthcheck():
     return {"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()}
 
-# Пункт 6: Экспорт метрик для Prometheus
 @app.get("/api/metrics")
 async def prometheus_metrics(db: AsyncSession = Depends(get_db)):
     last_res = await db.execute(select(Telemetry).order_by(desc(Telemetry.timestamp)).limit(1))
     last = last_res.scalar_one_or_none()
 
-    lines = []
-    lines.append("# HELP serverguard_gateway_online Статус шлюза (1=онлайн, 0=офлайн)")
-    lines.append("# TYPE serverguard_gateway_online gauge")
-    online_val = 1 if (_gateway_was_online is True) else 0
-    lines.append(f"serverguard_gateway_online {online_val}")
+    lines = [
+        "# HELP serverguard_gateway_online Статус шлюза (1=онлайн, 0=офлайн)",
+        "# TYPE serverguard_gateway_online gauge",
+        f"serverguard_gateway_online {1 if (_gateway_was_online is True) else 0}"
+    ]
 
     if last:
-        lines.append("# HELP serverguard_power_220v Наличие сети 220В (1=есть, 0=нет)")
-        lines.append("# TYPE serverguard_power_220v gauge")
         lines.append(f"serverguard_power_220v {1 if last.power_220v else 0}")
-
         if last.battery_v is not None:
-            lines.append("# HELP serverguard_battery_volts Напряжение Li-Po батареи")
-            lines.append("# TYPE serverguard_battery_volts gauge")
             lines.append(f"serverguard_battery_volts {last.battery_v:.2f}")
-
         if last.room_temp is not None and last.room_temp > -50:
-            lines.append("# HELP serverguard_room_temperature Температура в зале (C)")
-            lines.append("# TYPE serverguard_room_temperature gauge")
             lines.append(f"serverguard_room_temperature {last.room_temp:.1f}")
-
         if last.temp_in is not None and last.temp_in > -50:
-            lines.append("# HELP serverguard_rack_temp_in Температура вдува стойки (C)")
-            lines.append("# TYPE serverguard_rack_temp_in gauge")
             lines.append(f"serverguard_rack_temp_in {last.temp_in:.1f}")
-
         if last.temp_out is not None and last.temp_out > -50:
-            lines.append("# HELP serverguard_rack_temp_out Температура выдува стойки (C)")
-            lines.append("# TYPE serverguard_rack_temp_out gauge")
             lines.append(f"serverguard_rack_temp_out {last.temp_out:.1f}")
-
         if last.delta_t is not None:
-            lines.append("# HELP serverguard_delta_t Дельта выдув/вдув (C)")
-            lines.append("# TYPE serverguard_delta_t gauge")
             lines.append(f"serverguard_delta_t {last.delta_t:.1f}")
 
     return Response(content="\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
@@ -187,9 +172,15 @@ async def receive_telemetry(payload: TelemetryInSchema, db: AsyncSession = Depen
     db.add(entry)
     await db.commit()
 
-    return {"status": "ok", "severity": severity, "active_incidents": incidents}
+    # Возвращаем интервал в ответе, чтобы ESP32 подхватывала изменения без ребута!
+    return {
+        "status": "ok", 
+        "severity": severity, 
+        "active_incidents": incidents,
+        "interval_s": cfg.send_interval_s,
+        "send_interval_s": cfg.send_interval_s
+    }
 
-# Пункт 5: Синхронизация отдает оба поля
 @app.post("/api/sync", response_model=SyncResponseSchema)
 async def sync_gateway(req: SyncRequestSchema, db: AsyncSession = Depends(get_db)):
     cfg_res = await db.execute(select(Config).where(Config.id == 1))
@@ -221,6 +212,8 @@ async def get_status(db: AsyncSession = Depends(get_db)):
         "max_delta_t": cfg.max_delta_t,
     }
 
+    current_sev, active_incs = triage_state.get_state()
+
     if not last:
         return StatusResponseSchema(
             gateway_online=False,
@@ -236,12 +229,8 @@ async def get_status(db: AsyncSession = Depends(get_db)):
 
     if not gateway_online:
         severity = "CRITICAL"
-    elif any("⚡" in s or "🛠" in s or "🔥" in s or "🌪" in s for s in _previous_active_incidents):
-        severity = "CRITICAL"
-    elif _previous_active_incidents:
-        severity = "WARNING"
     else:
-        severity = "OK"
+        severity = current_sev
 
     return StatusResponseSchema(
         gateway_online=gateway_online,
@@ -259,7 +248,7 @@ async def get_status(db: AsyncSession = Depends(get_db)):
         ping_router=last.ping_router,
         ping_server=last.ping_server,
         ping_internet=last.ping_internet,
-        active_incidents=_previous_active_incidents,
+        active_incidents=active_incs,
         config=config_dict
     )
 
@@ -305,7 +294,6 @@ async def get_incidents(limit: int = 50, db: AsyncSession = Depends(get_db)):
         for r in rows
     ]
 
-# Пункт 4: Защита эндпоинта
 @app.post("/api/config", dependencies=[Security(verify_api_key)])
 async def update_config(payload: ConfigUpdateSchema, db: AsyncSession = Depends(get_db)):
     res = await db.execute(select(Config).where(Config.id == 1))
