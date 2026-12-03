@@ -1,65 +1,168 @@
-import os
+import asyncio
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List
-from fastapi import FastAPI, Depends, Header, HTTPException, Security, Query
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Depends, Header, HTTPException, Security, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc
 
-from models import Base, Telemetry, Config, Incident
-from schemas import (
+from app.config import settings
+from app.database import Base, engine, async_session, get_db
+from app.models import Telemetry, Config, Incident
+from app.schemas import (
     TelemetryInSchema, ConfigUpdateSchema, StatusResponseSchema,
     HistoryPointSchema, IncidentOutSchema, SyncRequestSchema, SyncResponseSchema
 )
-from triage import evaluate_triage
+from app.triage import evaluate_triage, send_telegram, _previous_active_incidents
 
-DB_URL = "sqlite+aiosqlite:///./serverguard.db"
-API_KEY = os.getenv("SERVERGUARD_API_KEY", "serverguard_secret_key_2026")
+_gateway_was_online: Optional[bool] = None
 
-engine = create_async_engine(DB_URL, echo=False)
-async_session = async_sessionmaker(engine, expire_on_commit=False)
+# Пункт 6: Фоновый воркер Heartbeat (> 30 сек)
+async def heartbeat_watchdog():
+    global _gateway_was_online
+    print("[WATCHDOG] 🐕 Фоновый воркер контроля пульса запущен (>30 с)")
+    
+    while True:
+        try:
+            await asyncio.sleep(10)
+            async with async_session() as db:
+                cfg_res = await db.execute(select(Config).where(Config.id == 1))
+                cfg = cfg_res.scalar_one_or_none()
+                if not cfg:
+                    continue
 
-app = FastAPI(title="ServerGuard IoT Backend API", version="1.0.0")
+                threshold_sec = max(cfg.send_interval_s * 3, 30)
 
-# Пункт 2: CORS (можно указать точный адрес фронтенда, например "http://localhost:5173")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+                last_res = await db.execute(select(Telemetry).order_by(desc(Telemetry.timestamp)).limit(1))
+                last = last_res.scalar_one_or_none()
 
-async def get_db():
-    async with async_session() as session:
-        yield session
+                if not last:
+                    continue
 
-# Пункт 2: Защита изменения конфига ключом
-async def verify_api_key(x_api_key: Optional[str] = Header(None)):
-    if x_api_key != API_KEY:
-        raise HTTPException(status_code=403, detail="Доступ запрещен: неверный X-API-Key")
+                now = datetime.now(timezone.utc)
+                ts = last.timestamp.replace(tzinfo=timezone.utc) if last.timestamp.tzinfo is None else last.timestamp
+                diff_sec = int((now - ts).total_seconds())
+                is_online = (diff_sec <= threshold_sec)
 
-@app.on_event("startup")
-async def startup():
+                if _gateway_was_online is True and not is_online:
+                    _gateway_was_online = False
+                    msg = f"🚨 ПОТЕРЯ СВЯЗИ: Шлюз ServerGuard молчит {diff_sec} с (порог {threshold_sec} с)! Возможен блэкаут."
+                    db.add(Incident(severity="CRITICAL", type="GATEWAY_OFFLINE", message=msg))
+                    await db.commit()
+                    await send_telegram(f"<b>{msg}</b>")
+
+                elif _gateway_was_online is False and is_online:
+                    _gateway_was_online = True
+                    msg = "✅ СВЯЗЬ ВОССТАНОВЛЕНА: Шлюз ServerGuard снова в сети."
+                    db.add(Incident(severity="OK", type="GATEWAY_ONLINE", message=msg))
+                    await db.commit()
+                    await send_telegram(f"<b>{msg}</b>")
+
+                elif _gateway_was_online is None:
+                    _gateway_was_online = is_online
+
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            print(f"[WATCHDOG ERROR]: {e}")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-    # Создаем конфиг по умолчанию, если таблица пуста
+    
     async with async_session() as session:
         res = await session.execute(select(Config).where(Config.id == 1))
         if not res.scalar_one_or_none():
             session.add(Config(id=1))
             await session.commit()
 
-# --- 1. ПРИЕМ ТЕЛЕМЕТРИИ ОТ ШЛЮЗА (POST /api/telemetry) ---
+    watchdog_task = asyncio.create_task(heartbeat_watchdog())
+    yield
+    watchdog_task.cancel()
+    try:
+        await watchdog_task
+    except asyncio.CancelledError:
+        pass
+
+app = FastAPI(title="ServerGuard IoT Backend API", version="1.0.0", lifespan=lifespan)
+
+# Пункт 3: CORS с явными адресами фронтенда
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Пункт 4: Авторизация опциональна в dev-режиме (если SERVERGUARD_API_KEY пустой в .env)
+async def verify_api_key(x_api_key: Optional[str] = Header(None)):
+    if not settings.SERVERGUARD_API_KEY:
+        return  # В dev-режиме ключ не требуется
+    if x_api_key != settings.SERVERGUARD_API_KEY:
+        raise HTTPException(status_code=403, detail="Доступ запрещен: неверный X-API-Key")
+
+@app.get("/health")
+async def healthcheck():
+    return {"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()}
+
+# Пункт 6: Экспорт метрик для Prometheus
+@app.get("/api/metrics")
+async def prometheus_metrics(db: AsyncSession = Depends(get_db)):
+    last_res = await db.execute(select(Telemetry).order_by(desc(Telemetry.timestamp)).limit(1))
+    last = last_res.scalar_one_or_none()
+
+    lines = []
+    lines.append("# HELP serverguard_gateway_online Статус шлюза (1=онлайн, 0=офлайн)")
+    lines.append("# TYPE serverguard_gateway_online gauge")
+    online_val = 1 if (_gateway_was_online is True) else 0
+    lines.append(f"serverguard_gateway_online {online_val}")
+
+    if last:
+        lines.append("# HELP serverguard_power_220v Наличие сети 220В (1=есть, 0=нет)")
+        lines.append("# TYPE serverguard_power_220v gauge")
+        lines.append(f"serverguard_power_220v {1 if last.power_220v else 0}")
+
+        if last.battery_v is not None:
+            lines.append("# HELP serverguard_battery_volts Напряжение Li-Po батареи")
+            lines.append("# TYPE serverguard_battery_volts gauge")
+            lines.append(f"serverguard_battery_volts {last.battery_v:.2f}")
+
+        if last.room_temp is not None and last.room_temp > -50:
+            lines.append("# HELP serverguard_room_temperature Температура в зале (C)")
+            lines.append("# TYPE serverguard_room_temperature gauge")
+            lines.append(f"serverguard_room_temperature {last.room_temp:.1f}")
+
+        if last.temp_in is not None and last.temp_in > -50:
+            lines.append("# HELP serverguard_rack_temp_in Температура вдува стойки (C)")
+            lines.append("# TYPE serverguard_rack_temp_in gauge")
+            lines.append(f"serverguard_rack_temp_in {last.temp_in:.1f}")
+
+        if last.temp_out is not None and last.temp_out > -50:
+            lines.append("# HELP serverguard_rack_temp_out Температура выдува стойки (C)")
+            lines.append("# TYPE serverguard_rack_temp_out gauge")
+            lines.append(f"serverguard_rack_temp_out {last.temp_out:.1f}")
+
+        if last.delta_t is not None:
+            lines.append("# HELP serverguard_delta_t Дельта выдув/вдув (C)")
+            lines.append("# TYPE serverguard_delta_t gauge")
+            lines.append(f"serverguard_delta_t {last.delta_t:.1f}")
+
+    return Response(content="\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
+
 @app.post("/api/telemetry")
 async def receive_telemetry(payload: TelemetryInSchema, db: AsyncSession = Depends(get_db)):
+    global _gateway_was_online
+    _gateway_was_online = True
+
     cfg_res = await db.execute(select(Config).where(Config.id == 1))
     cfg = cfg_res.scalar_one()
 
-    # Запуск триаж-движка
     severity, incidents, delta_t = await evaluate_triage(payload, cfg, db)
 
-    # Сохраняем срез телеметрии (значения <= -50 пишем как None)
     t_in = payload.temp_in if (payload.temp_in is not None and payload.temp_in > -50.0) else None
     t_out = payload.temp_out if (payload.temp_out is not None and payload.temp_out > -50.0) else None
     r_temp = payload.room_temp if (payload.room_temp is not None and payload.room_temp > -50.0) else None
@@ -67,6 +170,7 @@ async def receive_telemetry(payload: TelemetryInSchema, db: AsyncSession = Depen
 
     entry = Telemetry(
         gateway_mac=payload.gateway_mac,
+        emergency=payload.emergency,
         power_220v=payload.power_220v,
         battery_v=payload.battery_v,
         room_temp=r_temp,
@@ -85,18 +189,18 @@ async def receive_telemetry(payload: TelemetryInSchema, db: AsyncSession = Depen
 
     return {"status": "ok", "severity": severity, "active_incidents": incidents}
 
-# --- 2. СИНХРОНИЗАЦИЯ ШЛЮЗА ПРИ ВКЛЮЧЕНИИ (POST /api/sync) ---
+# Пункт 5: Синхронизация отдает оба поля
 @app.post("/api/sync", response_model=SyncResponseSchema)
 async def sync_gateway(req: SyncRequestSchema, db: AsyncSession = Depends(get_db)):
     cfg_res = await db.execute(select(Config).where(Config.id == 1))
     cfg = cfg_res.scalar_one()
     return SyncResponseSchema(
         status="ok",
+        interval_s=cfg.send_interval_s,
         send_interval_s=cfg.send_interval_s,
         ping_target_ip=cfg.ping_target_ip
     )
 
-# --- 3. ПОЛНЫЙ СТАТУС ДЛЯ ФРОНТЕНДА (GET /api/status) ---
 @app.get("/api/status", response_model=StatusResponseSchema)
 async def get_status(db: AsyncSession = Depends(get_db)):
     cfg_res = await db.execute(select(Config).where(Config.id == 1))
@@ -107,6 +211,7 @@ async def get_status(db: AsyncSession = Depends(get_db)):
 
     config_dict = {
         "send_interval_s": cfg.send_interval_s,
+        "interval_s": cfg.send_interval_s,
         "ping_target_ip": cfg.ping_target_ip,
         "max_room_temp": cfg.max_room_temp,
         "min_humidity": cfg.min_humidity,
@@ -116,7 +221,6 @@ async def get_status(db: AsyncSession = Depends(get_db)):
         "max_delta_t": cfg.max_delta_t,
     }
 
-    # Пункт 8: Если данных еще нет, отдаем None (null), а не 0.0
     if not last:
         return StatusResponseSchema(
             gateway_online=False,
@@ -125,14 +229,19 @@ async def get_status(db: AsyncSession = Depends(get_db)):
             config=config_dict
         )
 
-    # Расчет онлайна шлюза
     now = datetime.now(timezone.utc)
     ts = last.timestamp.replace(tzinfo=timezone.utc) if last.timestamp.tzinfo is None else last.timestamp
     seconds_ago = int((now - ts).total_seconds())
-    gateway_online = seconds_ago <= (cfg.send_interval_s * 3)
+    gateway_online = (seconds_ago <= max(cfg.send_interval_s * 3, 30))
 
-    from triage import _previous_active_incidents
-    severity = "CRITICAL" if not gateway_online else ("CRITICAL" if any("⚡" in s or "🛠" in s or "🔥" in s or "🌪" in s for s in _previous_active_incidents) else ("WARNING" if _previous_active_incidents else "OK"))
+    if not gateway_online:
+        severity = "CRITICAL"
+    elif any("⚡" in s or "🛠" in s or "🔥" in s or "🌪" in s for s in _previous_active_incidents):
+        severity = "CRITICAL"
+    elif _previous_active_incidents:
+        severity = "WARNING"
+    else:
+        severity = "OK"
 
     return StatusResponseSchema(
         gateway_online=gateway_online,
@@ -154,24 +263,22 @@ async def get_status(db: AsyncSession = Depends(get_db)):
         config=config_dict
     )
 
-# --- 4. ИСТОРИЯ ДЛЯ ГРАФИКОВ (GET /api/history) ---
 @app.get("/api/history", response_model=List[HistoryPointSchema])
 async def get_history(
     limit: int = 60,
-    hours: Optional[int] = Query(None, description="Фильтр за последние N часов"),
+    hours: Optional[int] = Query(None),
     db: AsyncSession = Depends(get_db)
 ):
     query = select(Telemetry)
     if hours:
         since = datetime.now(timezone.utc) - timedelta(hours=hours)
         query = query.where(Telemetry.timestamp >= since)
-    
+
     query = query.order_by(desc(Telemetry.timestamp)).limit(limit)
     res = await db.execute(query)
     rows = list(res.scalars().all())
-    rows.reverse() # По хронологии: от старых к новым
+    rows.reverse()
 
-    # Пункт 5: Возвращаем ISO-8601 дату и время
     return [
         HistoryPointSchema(
             timestamp=(r.timestamp.replace(tzinfo=timezone.utc) if r.timestamp.tzinfo is None else r.timestamp).isoformat(),
@@ -183,7 +290,6 @@ async def get_history(
         for r in rows
     ]
 
-# --- 5. ЖУРНАЛ СОБЫТИЙ (GET /api/incidents) (Пункт 4) ---
 @app.get("/api/incidents", response_model=List[IncidentOutSchema])
 async def get_incidents(limit: int = 50, db: AsyncSession = Depends(get_db)):
     res = await db.execute(select(Incident).order_by(desc(Incident.timestamp)).limit(limit))
@@ -199,13 +305,12 @@ async def get_incidents(limit: int = 50, db: AsyncSession = Depends(get_db)):
         for r in rows
     ]
 
-# --- 6. ОБНОВЛЕНИЕ КОНФИГА С ЗАЩИТОЙ (POST /api/config) (Пункт 2) ---
+# Пункт 4: Защита эндпоинта
 @app.post("/api/config", dependencies=[Security(verify_api_key)])
 async def update_config(payload: ConfigUpdateSchema, db: AsyncSession = Depends(get_db)):
     res = await db.execute(select(Config).where(Config.id == 1))
     cfg = res.scalar_one()
 
-    # Частичное обновление только переданных полей
     for key, value in payload.model_dump(exclude_unset=True).items():
         if value is not None:
             setattr(cfg, key, value)

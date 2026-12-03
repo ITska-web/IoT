@@ -1,63 +1,100 @@
-from typing import List, Tuple
-from app.models import SystemConfig
-from app.schemas import TelemetryPayload
+import httpx
+from typing import List, Tuple, Optional
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.config import settings
+from app.models import Incident, Config, SystemConfig
 
-class TriageEngine:
-    """Дерево решений: сравнивает сырые замеры ESP32 с порогами из БД."""
+_previous_active_incidents: List[str] = []
 
-    @staticmethod
-    def analyze(data: TelemetryPayload, cfg: SystemConfig) -> Tuple[List[str], str]:
-        incidents = []
-        severity = "OK"  # "OK", "WARNING", "CRITICAL"
+async def send_telegram(text: str):
+    """Асинхронная отправка сообщения в Telegram"""
+    if not settings.TELEGRAM_BOT_TOKEN or not settings.TELEGRAM_CHAT_ID:
+        return
+    url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/sendMessage"
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            await client.post(
+                url, 
+                json={"chat_id": settings.TELEGRAM_CHAT_ID, "text": text, "parse_mode": "HTML"}
+            )
+    except Exception as e:
+        print(f"[TG ERROR]: {e}")
 
-        # 1. Диагностика электросети 220В
-        if not data.power_220v:
-            incidents.append("⚡ АВАРИЯ: Отключено питание 220В! Шлюз перешел на резервный Li-Po.")
-            severity = "CRITICAL"
+async def evaluate_triage(data, cfg: Config, db: AsyncSession) -> Tuple[str, List[str], Optional[float]]:
+    global _previous_active_incidents
+    incidents: List[str] = []
+    current_severity = "OK"
 
-        # 2. Диагностика сети («Тройной пинг»)
-        if not data.ping_router:
-            incidents.append("📡 СБОЙ СЕТИ: Локальный роутер не отвечает на пинг.")
-            if severity != "CRITICAL": severity = "WARNING"
-        elif not data.ping_server:
-            # Роутер жив, но сервер кафедры упал (кейс PWS!)
-            incidents.append("🛠 ОТКАЗ СЕРВЕРА: Сервер PWS перестал отвечать! Свет и роутер в норме (аппаратный сбой диска/ОС).")
-            severity = "CRITICAL"
-        elif not data.ping_internet:
-            incidents.append("🌐 ВНЕШНИЙ СБОЙ: Пропал интернет-канал (8.8.8.8). Локальная сеть исправна.")
-            if severity != "CRITICAL": severity = "WARNING"
+    # 1. Расчет ΔT (с отсевом значений <= -50)
+    delta_t = None
+    t_in = data.temp_in if (data.temp_in is not None and data.temp_in > -50.0) else None
+    t_out = data.temp_out if (data.temp_out is not None and data.temp_out > -50.0) else None
 
-        # 3. Диагностика климата зала (DHT11) по порогу из БД (max_room_temp)
-        if data.room_temp > -50.0:
-            if data.room_temp >= cfg.max_room_temp:
-                incidents.append(f"❄️ СБОЙ ОХЛАЖДЕНИЯ: В комнате {data.room_temp:.1f}°C (порог в БД: {cfg.max_room_temp}°C).")
-                if severity != "CRITICAL": severity = "WARNING"
+    if t_in is not None and t_out is not None:
+        delta_t = round(t_out - t_in, 1)
 
-            if data.room_humidity > cfg.max_humidity:
-                incidents.append(f"💧 ОПАСНАЯ ВЛАЖНОСТЬ: {data.room_humidity:.1f}% (риск конденсата).")
-            elif 0 <= data.room_humidity < cfg.min_humidity:
-                incidents.append(f"⚡ СУХОЙ ВОЗДУХ: {data.room_humidity:.1f}% (риск статики).")
+    # 2. Питание 220В
+    if not data.power_220v:
+        msg = "⚡ БЛЭКАУТ: Обрыв ввода 220В! Узел перешел на Li-Po буфер."
+        incidents.append(msg)
+        current_severity = "CRITICAL"
+        db.add(Incident(severity="CRITICAL", type="POWER_LOSS", message=msg))
 
-        # 4. Диагностика стойки: расчет ΔT и проверка порогов из БД
-        if not data.rack_online:
-            incidents.append(f"⚠️ ТЕЛЕМЕТРИЯ: Нет радиосвязи с датчиком стойки ({data.rack_node_mac}).")
-        else:
-            # Сервер сам вычисляет Дельту
-            delta_t = round((data.temp_out - data.temp_in), 1) if (data.temp_in > -50 and data.temp_out > -50) else 0.0
+    # 3. Тройной пинг (кейс сервиса PWS)
+    if data.power_220v and data.ping_router and not data.ping_server:
+        msg = f"🛠 АВАРИЯ СЕРВЕРА: Хост ({cfg.ping_target_ip}) не отвечает при живой сети и 220В. Вероятен сбой диска/ОС."
+        incidents.append(msg)
+        current_severity = "CRITICAL"
+        db.add(Incident(severity="CRITICAL", type="HOST_DOWN", message=msg))
+    elif data.power_220v and not data.ping_router:
+        msg = "📡 СБОЙ СЕТИ: Головной свитч/роутер не отвечает на пинг."
+        incidents.append(msg)
+        if current_severity != "CRITICAL": current_severity = "WARNING"
+        db.add(Incident(severity="WARNING", type="ROUTER_DOWN", message=msg))
 
-            # Сверка выдува с порогом max_temp_out
-            if data.temp_out >= cfg.max_temp_out:
-                incidents.append(f"🔥 ПЕРЕГРЕВ ВЫДУВА: {data.temp_out:.1f}°C (порог в БД: {cfg.max_temp_out}°C)!")
-                severity = "CRITICAL"
+    # 4. Температурные пороги
+    if delta_t is not None and delta_t > cfg.max_delta_t:
+        msg = f"🌪 ЛОКАЛЬНЫЙ ПЕРЕГРЕВ: Дельта стойки ΔT={delta_t}°C превысила {cfg.max_delta_t}°C."
+        incidents.append(msg)
+        current_severity = "CRITICAL"
+        db.add(Incident(severity="CRITICAL", type="DELTA_T_HIGH", message=msg))
 
-            # Сверка дельты с порогом max_delta_t
-            if delta_t >= cfg.max_delta_t:
-                incidents.append(f"🌪 ОТКАЗ ВЕНТИЛЯТОРА: Разница ΔT = +{delta_t:.1f}°C превысила норму ({cfg.max_delta_t}°C)!")
-                severity = "CRITICAL"
+    if t_out is not None and t_out > cfg.max_temp_out:
+        msg = f"🔥 ПЕРЕГРЕВ СТОЙКИ: Выдув сервера {t_out}°C (порог {cfg.max_temp_out}°C)."
+        incidents.append(msg)
+        current_severity = "CRITICAL"
+        db.add(Incident(severity="CRITICAL", type="TEMP_OUT_HIGH", message=msg))
 
-            # Проверка эффекта духовки
-            if data.temp_in >= cfg.max_temp_in and data.room_temp < cfg.max_room_temp:
-                incidents.append(f"📦 ЭФФЕКТ ДУХОВКИ: В зале прохладно ({data.room_temp:.1f}°C), а на вдуве стойки застой ({data.temp_in:.1f}°C)!")
-                if severity != "CRITICAL": severity = "WARNING"
+    if data.room_temp is not None and data.room_temp > -50.0 and data.room_temp > cfg.max_room_temp:
+        msg = f"❄️ ОТКАЗ КОНДИЦИОНЕРА: Температура зала {data.room_temp}°C (порог {cfg.max_room_temp}°C)."
+        incidents.append(msg)
+        if current_severity != "CRITICAL": current_severity = "WARNING"
+        db.add(Incident(severity="WARNING", type="ROOM_TEMP_HIGH", message=msg))
 
-        return incidents, severity
+    # 5. Влажность
+    if data.room_humidity is not None and data.room_humidity >= 0:
+        if data.room_humidity > cfg.max_humidity:
+            msg = f"💧 ВЫСОКАЯ ВЛАЖНОСТЬ: {data.room_humidity}% (риск конденсата)."
+            incidents.append(msg)
+            if current_severity != "CRITICAL": current_severity = "WARNING"
+            db.add(Incident(severity="WARNING", type="HUMIDITY_HIGH", message=msg))
+        elif data.room_humidity < cfg.min_humidity:
+            msg = f"⚠️ СУХОЙ ВОЗДУХ: {data.room_humidity}% (риск статики)."
+            incidents.append(msg)
+            if current_severity != "CRITICAL": current_severity = "WARNING"
+            db.add(Incident(severity="WARNING", type="HUMIDITY_LOW", message=msg))
+
+    # 6. Отправка в Telegram
+    new_alarms = [inc for inc in incidents if inc not in _previous_active_incidents]
+    if new_alarms:
+        text = f"<b>🚨 ServerGuard IoT [{current_severity}]</b>\n\n" + "\n".join(new_alarms)
+        await send_telegram(text)
+
+    # 7. Отбой тревоги
+    if not incidents and _previous_active_incidents:
+        recovery_text = "<b>✅ ВСЕ СИСТЕМЫ В НОРМЕ</b>\nВсе инциденты устранены. Параметры стабилизированы."
+        await send_telegram(recovery_text)
+
+    _previous_active_incidents = incidents
+    await db.commit()
+    return current_severity, incidents, delta_t
