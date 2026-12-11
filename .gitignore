@@ -12,7 +12,7 @@
 *.FCBak
 *.bak
 *.tmp
-
+GEMINI.md
 # --- Специфичные для Bambu Studio и 3D-печати ---
 # Готовые к печати файлы (G-code, 3MF-проекты)
 *.gcode
