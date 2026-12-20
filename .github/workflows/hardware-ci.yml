@@ -1,0 +1,67 @@
+name: Hardware CI (ESP32-C3)
+
+on:
+  push:
+    branches: [Hardware, main]
+  pull_request:
+    branches: [Hardware, main]
+
+jobs:
+  compile-esp32c3:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure no secrets (.env / env.h) are committed
+        run: |
+          if git ls-files | grep -E '(^|/)\.env$|(^|/)env\.h$|(^|/)secrets\.h$'; then
+            echo "ERROR: Secret file (.env, env.h, or secrets.h) is tracked in Git!"
+            exit 1
+          fi
+
+      - name: Resolve Hardware directory
+        id: paths
+        run: |
+          if [ -d "IoT-Hardware/devices" ]; then
+            echo "hw_dir=IoT-Hardware" >> "$GITHUB_OUTPUT"
+          elif [ -d "devices" ]; then
+            echo "hw_dir=." >> "$GITHUB_OUTPUT"
+          else
+            echo "No Hardware devices directory found, skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install arduino-cli
+        if: steps.paths.outputs.skip != 'true'
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sh
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+
+      - name: Install ESP32 core and Arduino libraries
+        if: steps.paths.outputs.skip != 'true'
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+          arduino-cli lib install "ArduinoJson" "OneWire" "DallasTemperature" "DHT sensor library" "Adafruit Unified Sensor"
+          mkdir -p "$HOME/Arduino/libraries"
+          curl -fsSL "https://github.com/marian-craciunescu/ESP32Ping/archive/refs/heads/master.zip" -o /tmp/ESP32Ping.zip
+          unzip -q /tmp/ESP32Ping.zip -d "$HOME/Arduino/libraries"
+          mv "$HOME/Arduino/libraries/ESP32Ping-master" "$HOME/Arduino/libraries/ESP32Ping"
+
+      - name: Prepare and compile main_gateway and rack_node
+        if: steps.paths.outputs.skip != 'true'
+        run: |
+          HW="${{ steps.paths.outputs.hw_dir }}"
+          FQBN="esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashMode=dio"
+
+          rm -rf /tmp/sketches
+          mkdir -p /tmp/sketches/main_gateway /tmp/sketches/rack_node
+          cp -r "$HW/devices/main_server/arduino/"* /tmp/sketches/main_gateway/
+          cp -r "$HW/devices/temp_sens_PC/arduino/"* /tmp/sketches/rack_node/
+
+          arduino-cli compile -b "$FQBN" /tmp/sketches/main_gateway
+          arduino-cli compile -b "$FQBN" /tmp/sketches/rack_node
