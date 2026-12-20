@@ -75,3 +75,8 @@ env.h
 secrets.h
 !env.example.h
 presentation/
+# --- Фронтенд ---
+IoT-frontend/node_modules/
+IoT-frontend/dist/
+IoT-frontend/static/
+*:Zone.Identifier
