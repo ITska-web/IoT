@@ -69,4 +69,9 @@ __pycache__/
 *.pyo
 *.db
 .env
+.env.*
+!.env.example
+env.h
+secrets.h
+!env.example.h
 presentation/

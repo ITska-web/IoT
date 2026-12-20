@@ -18,15 +18,18 @@ typedef struct __attribute__((packed)) {
     char  node_mac[18];
 } RackNodeData;
 
-// OneWire and DallasTemperature instances
-static OneWire oneWire(PIN_DS18B20);
-static DallasTemperature dsSensors(&oneWire);
+// OneWire and DallasTemperature instances (two pins: GPIO2 = intake, GPIO3 = exhaust)
+static OneWire oneWireIn(PIN_DS18B20_IN);
+static DallasTemperature dsIn(&oneWireIn);
+static OneWire oneWireOut(PIN_DS18B20_OUT);
+static DallasTemperature dsOut(&oneWireOut);
 
 // Sensor ROM addresses
 static DeviceAddress sensorInAddress;
 static DeviceAddress sensorOutAddress;
 static bool hasSensorIn = false;
 static bool hasSensorOut = false;
+static bool outOnSharedPin = false;
 
 // Peer configuration for Main Gateway
 static esp_now_peer_info_t gatewayPeer;
@@ -44,7 +47,13 @@ static unsigned long lastSendTime = 0;
 // =============================================================================
 // ESP-NOW Send Callback
 // =============================================================================
+#if defined(ESP_IDF_VERSION) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
+void onDataSent(const wifi_tx_info_t *tx_info, esp_now_send_status_t status) {
+    (void)tx_info;
+#else
 void onDataSent(const uint8_t *mac_addr, esp_now_send_status_t status) {
+    (void)mac_addr;
+#endif
     sendCompleted = true;
     sendDelivered = (status == ESP_NOW_SEND_SUCCESS);
 }
@@ -67,56 +76,65 @@ void printDeviceAddress(const DeviceAddress deviceAddress) {
     }
 }
 
-// Initialize OneWire bus and discover sensors by index
+// Initialize OneWire buses (GPIO2 = temp_in, GPIO3 = temp_out; falls back to shared GPIO2 if 2 sensors are on GPIO2)
 void initSensors() {
-    Serial.println(F("[DS18B20] Initializing OneWire bus on GPIO2..."));
-    dsSensors.begin();
-    
-    int deviceCount = dsSensors.getDeviceCount();
-    Serial.printf("[DS18B20] Discovered %d sensor(s) on OneWire bus\n", deviceCount);
-    
-    // Discover sensor 0 (temp_in - air intake / server front)
-    if (deviceCount > 0 && dsSensors.getAddress(sensorInAddress, 0)) {
+    Serial.printf("[DS18B20] Initializing OneWire: GPIO%d (temp_in) & GPIO%d (temp_out)...\n",
+                  PIN_DS18B20_IN, PIN_DS18B20_OUT);
+    dsIn.begin();
+    dsOut.begin();
+
+    int countIn = dsIn.getDeviceCount();
+    int countOut = dsOut.getDeviceCount();
+    Serial.printf("[DS18B20] GPIO%d found %d sensor(s) | GPIO%d found %d sensor(s)\n",
+                  PIN_DS18B20_IN, countIn, PIN_DS18B20_OUT, countOut);
+
+    if (countIn > 0 && dsIn.getAddress(sensorInAddress, 0)) {
         hasSensorIn = true;
-        Serial.print(F("[DS18B20] Sensor 0 (temp_in) ROM Address: "));
+        Serial.print(F("[DS18B20] Sensor IN (temp_in) ROM: "));
         printDeviceAddress(sensorInAddress);
         Serial.println();
-        dsSensors.setResolution(sensorInAddress, 11); // 11-bit: 0.125°C step, ~375ms conversion
+        dsIn.setResolution(sensorInAddress, 11);
     } else {
         hasSensorIn = false;
-        Serial.println(F("[DS18B20] WARNING: Sensor 0 (temp_in) NOT detected!"));
+        Serial.println(F("[DS18B20] WARNING: Sensor IN (temp_in) NOT detected!"));
     }
-    
-    // Discover sensor 1 (temp_out - exhaust / server rear fan)
-    if (deviceCount > 1 && dsSensors.getAddress(sensorOutAddress, 1)) {
+
+    if (countOut > 0 && dsOut.getAddress(sensorOutAddress, 0)) {
         hasSensorOut = true;
-        Serial.print(F("[DS18B20] Sensor 1 (temp_out) ROM Address: "));
+        outOnSharedPin = false;
+        Serial.printf("[DS18B20] Sensor OUT (temp_out on GPIO%d) ROM: ", PIN_DS18B20_OUT);
         printDeviceAddress(sensorOutAddress);
         Serial.println();
-        dsSensors.setResolution(sensorOutAddress, 11);
+        dsOut.setResolution(sensorOutAddress, 11);
+    } else if (countIn > 1 && dsIn.getAddress(sensorOutAddress, 1)) {
+        hasSensorOut = true;
+        outOnSharedPin = true;
+        Serial.printf("[DS18B20] Sensor OUT (shared GPIO%d idx 1) ROM: ", PIN_DS18B20_IN);
+        printDeviceAddress(sensorOutAddress);
+        Serial.println();
+        dsIn.setResolution(sensorOutAddress, 11);
     } else {
         hasSensorOut = false;
-        Serial.println(F("[DS18B20] WARNING: Sensor 1 (temp_out) NOT detected!"));
+        outOnSharedPin = false;
+        Serial.println(F("[DS18B20] WARNING: Sensor OUT (temp_out) NOT detected!"));
     }
 }
 
 // Read temperatures from DS18B20 sensors (returns -127.0 on error/disconnection)
 void readTemperatures(float &temp_in, float &temp_out) {
-    dsSensors.requestTemperatures();
-    
-    if (hasSensorIn) {
-        temp_in = dsSensors.getTempC(sensorInAddress);
-    } else {
-        temp_in = dsSensors.getTempCByIndex(0);
+    dsIn.requestTemperatures();
+    if (!outOnSharedPin) {
+        dsOut.requestTemperatures();
     }
-    
-    if (hasSensorOut) {
-        temp_out = dsSensors.getTempC(sensorOutAddress);
+
+    temp_in = hasSensorIn ? dsIn.getTempC(sensorInAddress) : dsIn.getTempCByIndex(0);
+
+    if (outOnSharedPin) {
+        temp_out = hasSensorOut ? dsIn.getTempC(sensorOutAddress) : dsIn.getTempCByIndex(1);
     } else {
-        temp_out = dsSensors.getTempCByIndex(1);
+        temp_out = hasSensorOut ? dsOut.getTempC(sensorOutAddress) : dsOut.getTempCByIndex(0);
     }
-    
-    // Validate readings; -127.0f (DEVICE_DISCONNECTED_C) indicates read failure
+
     if (isnan(temp_in) || temp_in <= DEVICE_DISCONNECTED_C) {
         temp_in = -127.0f;
     }
