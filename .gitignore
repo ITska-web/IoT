@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # ============================================
 # .gitignore для репозитория 3D-моделей
 # ============================================
@@ -76,7 +75,6 @@ env.h
 secrets.h
 !env.example.h
 presentation/
-=======
 __pycache__/
 *.py[cod]
 *$py.class
@@ -102,7 +100,6 @@ env/
 # IDE
 .vscode/
 .idea/
->>>>>>> backend
 
 # --- Фронтенд ---
 IoT-frontend/node_modules/

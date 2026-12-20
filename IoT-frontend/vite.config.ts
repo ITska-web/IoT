@@ -1,10 +1,13 @@
+import path from 'node:path'
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 
 // Ключ X-API-Key добавляется на стороне dev-сервера, в браузер он не попадает.
-// В проде то же делает reverse-proxy (nginx) перед бэкендом.
+// Настройки (VITE_PROXY, SERVERGUARD_API_KEY) подтягиваются из корневого .env (../.env).
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, process.cwd(), '')
+  const rootEnv = loadEnv(mode, path.resolve(__dirname, '..'), '')
+  const localEnv = loadEnv(mode, process.cwd(), '')
+  const env = { ...rootEnv, ...localEnv }
   const target = env.VITE_PROXY || 'http://localhost:8000'
   const apiKey = env.SERVERGUARD_API_KEY || ''
   return {

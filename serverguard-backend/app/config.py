@@ -1,13 +1,17 @@
-import os
+from pathlib import Path
 from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Корневой .env в главной папке проекта (IoT/.env)
+_ROOT_ENV = Path(__file__).resolve().parents[2] / ".env"
+
+
 class Settings(BaseSettings):
-    # Автоматическое чтение из файла .env в корне проекта
+    # Чтение из корневого .env (главная папка) + локального .env при наличии
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(str(_ROOT_ENV), ".env"),
         env_file_encoding="utf-8",
-        extra="ignore"
+        extra="ignore",
     )
 
     SERVERGUARD_API_KEY: str = ""
@@ -23,5 +27,6 @@ class Settings(BaseSettings):
     @property
     def allow_credentials(self) -> bool:
         return "*" not in self.cors_list
+
 
 settings = Settings()
