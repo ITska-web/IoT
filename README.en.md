@@ -44,7 +44,7 @@ Real Wi-Fi credentials, server IPs, and MAC addresses are **never committed to G
    - Repository root: `.env.example` → `.env`
    - Main Gateway sketch: `devices/main_server/arduino/env.example.h` → `devices/main_server/arduino/env.h`
    - Rack Node sketch: `devices/temp_sens_PC/arduino/env.example.h` → `devices/temp_sens_PC/arduino/env.h`
-2. Fill in your `WIFI_SSID`, `WIFI_PASS` (**2.4 GHz** Wi-Fi), `BACKEND_URL`, and `GATEWAY_MAC`.
+2. Fill in your `WIFI_SSID`, `WIFI_PASS` (**2.4 GHz** Wi-Fi), `BACKEND_URL`, `GATEWAY_MAC`, `RACK_NODE_MAC`, and 16-byte ESP-NOW CCMP/AES-128 keys (`ESPNOW_PMK`, `ESPNOW_LMK` — must match on both boards).
 3. `config.h` automatically loads `env.h` via `#if __has_include("env.h")`.
 
 ---

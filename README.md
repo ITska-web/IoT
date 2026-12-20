@@ -44,7 +44,7 @@
    - в корне репозитория: `.env.example` → `.env`
    - в скетче шлюза: `devices/main_server/arduino/env.example.h` → `devices/main_server/arduino/env.h`
    - в скетче узла стойки: `devices/temp_sens_PC/arduino/env.example.h` → `devices/temp_sens_PC/arduino/env.h`
-2. Впишите туда свои `WIFI_SSID`, `WIFI_PASS` (сеть **2.4 ГГц**), `BACKEND_URL` и `GATEWAY_MAC`.
+2. Впишите туда свои `WIFI_SSID`, `WIFI_PASS` (сеть **2.4 ГГц**), `BACKEND_URL`, `GATEWAY_MAC`, `RACK_NODE_MAC` и 16-байтные ключи шифрования ESP-NOW (`ESPNOW_PMK`, `ESPNOW_LMK` — должны совпадать на обеих платах).
 3. `config.h` автоматически подхватывает `env.h` через `#if __has_include("env.h")`.
 
 ---

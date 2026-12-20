@@ -262,24 +262,32 @@ void setup() {
              baseMac[0], baseMac[1], baseMac[2], baseMac[3], baseMac[4], baseMac[5]);
     Serial.printf("[WIFI] Station Mode initialized. Device MAC: %s\n", nodeMacAddress);
     
-    // 4. Initialize ESP-NOW
+    // 4. Initialize ESP-NOW with CCMP (AES-128) encryption
     if (esp_now_init() != ESP_OK) {
         Serial.println(F("[ESP-NOW] CRITICAL ERROR: esp_now_init() failed! Restarting in 3s..."));
         delay(3000);
         ESP.restart();
     }
     Serial.println(F("[ESP-NOW] Initialized successfully."));
+
+    static const uint8_t pmk[16] = ESPNOW_PMK;
+    if (esp_now_set_pmk(pmk) != ESP_OK) {
+        Serial.println(F("[ESP-NOW] ERROR: esp_now_set_pmk() failed!"));
+    }
     
     // Register send status callback
     esp_now_register_send_cb(onDataSent);
     
-    // Register Main Gateway as peer
+    // Register Main Gateway as encrypted peer
+    static const uint8_t lmk[16] = ESPNOW_LMK;
     memset(&gatewayPeer, 0, sizeof(gatewayPeer));
     memcpy(gatewayPeer.peer_addr, gatewayMac, 6);
     gatewayPeer.channel = currentChannel;
-    gatewayPeer.encrypt = false;
+    gatewayPeer.ifidx   = WIFI_IF_STA;
+    gatewayPeer.encrypt = true;
+    memcpy(gatewayPeer.lmk, lmk, 16);
     
-    Serial.printf("[ESP-NOW] Adding gateway peer: %02X:%02X:%02X:%02X:%02X:%02X on ch %u\n",
+    Serial.printf("[ESP-NOW] Adding encrypted gateway peer (CCMP/AES-128): %02X:%02X:%02X:%02X:%02X:%02X on ch %u\n",
                   gatewayMac[0], gatewayMac[1], gatewayMac[2],
                   gatewayMac[3], gatewayMac[4], gatewayMac[5], currentChannel);
     
