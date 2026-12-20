@@ -3,8 +3,6 @@
 import { z } from 'zod'
 
 export const BASE: string = import.meta.env?.VITE_API_URL ?? ''
-// Ключ лучше не держать во фронте: см. API.md (прокси на бэкенде). Здесь только для локальной разработки.
-export const API_KEY: string = import.meta.env?.VITE_API_KEY ?? ''
 export const MISSING = -50 // датчик ≤ -50 = обрыв; бэкенд теперь отдаёт такие значения как null
 
 const Sev = z.enum(['OK', 'WARNING', 'CRITICAL'])
@@ -59,3 +57,26 @@ export async function req<T>(path: string, schema: z.ZodType<T>, init?: RequestI
     return schema.parse(await r.json())
   } finally { clearTimeout(to) }
 }
+
+export const TgSubscriber = z.object({
+  id: z.number(), chat_id: z.string(), title: z.string(), since: z.string().nullable(),
+})
+export const TgStatus = z.object({
+  enabled: z.boolean(),
+  bot_username: z.string().nullable(),
+  bind: z.object({
+    active: z.boolean(), expires_at: z.string().nullable(), error: z.string(), last_result: z.string(),
+  }),
+  subscribers: z.array(TgSubscriber),
+})
+export const BindStart = z.object({
+  code: z.string(), link: z.string(), bot_username: z.string(),
+  qr_data_uri: z.string(), expires_at: z.string(), window_sec: z.number(),
+})
+export type TgStatus = z.infer<typeof TgStatus>
+export type BindStart = z.infer<typeof BindStart>
+
+export const AuthState = z.object({
+  password_set: z.boolean(), logged_in: z.boolean(), telegram_configured: z.boolean(),
+})
+export type AuthState = z.infer<typeof AuthState>

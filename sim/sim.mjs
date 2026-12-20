@@ -11,12 +11,12 @@ let logs = [], incidents = [], seen = Date.now(), tick = 0, id = 0, prevKeys = '
 function triage(d) {
   const inc = []; let sev = 'OK'
   const up = (s) => { if (s === 'CRITICAL' || sev === 'CRITICAL') sev = 'CRITICAL'; else if (sev === 'OK') sev = s }
-  if (!d.power) { inc.push(['CRITICAL', '⚡ АВАРИЯ: Отключено питание 220В! Шлюз перешел на резервный Li-Po.']); up('CRITICAL') }
-  if (!d.pws) { inc.push(['CRITICAL', '🛠 ОТКАЗ СЕРВЕРА: Сервер PWS перестал отвечать! Свет и роутер в норме.']); up('CRITICAL') }
-  if (d.rack && d.out >= cfg.max_temp_out) { inc.push(['CRITICAL', `🔥 ПЕРЕГРЕВ ВЫДУВА: ${d.out.toFixed(1)}°C (порог ${cfg.max_temp_out}°C)!`]); up('CRITICAL') }
-  if (d.rack && d.out - d.in >= cfg.max_delta_t) { inc.push(['CRITICAL', `🌪 ОТКАЗ ВЕНТИЛЯТОРА: ΔT = +${(d.out - d.in).toFixed(1)}°C`]); up('CRITICAL') }
-  if (d.room >= cfg.max_room_temp) { inc.push(['WARNING', `❄️ СБОЙ ОХЛАЖДЕНИЯ: В комнате ${d.room.toFixed(1)}°C`]); up('WARNING') }
-  if (!d.rack) { inc.push(['WARNING', '⚠️ ТЕЛЕМЕТРИЯ: Нет радиосвязи с датчиком стойки']); up('WARNING') }
+  if (!d.power) { inc.push(['CRITICAL', 'АВАРИЯ: Отключено питание 220В! Шлюз перешел на резервный Li-Po.']); up('CRITICAL') }
+  if (!d.pws) { inc.push(['CRITICAL', 'ОТКАЗ СЕРВЕРА: Сервер PWS перестал отвечать! Свет и роутер в норме.']); up('CRITICAL') }
+  if (d.rack && d.out >= cfg.max_temp_out) { inc.push(['CRITICAL', `ПЕРЕГРЕВ ВЫДУВА: ${d.out.toFixed(1)}°C (порог ${cfg.max_temp_out}°C)!`]); up('CRITICAL') }
+  if (d.rack && d.out - d.in >= cfg.max_delta_t) { inc.push(['CRITICAL', `ОТКАЗ ВЕНТИЛЯТОРА: ΔT = +${(d.out - d.in).toFixed(1)}°C`]); up('CRITICAL') }
+  if (d.room >= cfg.max_room_temp) { inc.push(['WARNING', `СБОЙ ОХЛАЖДЕНИЯ: В комнате ${d.room.toFixed(1)}°C`]); up('WARNING') }
+  if (!d.rack) { inc.push(['WARNING', 'ТЕЛЕМЕТРИЯ: Нет радиосвязи с датчиком стойки']); up('WARNING') }
   return { inc, sev }
 }
 let cur = null

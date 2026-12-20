@@ -1,22 +1,20 @@
 # ClimatGuard — фронтенд (Vite + React + TypeScript)
 
-Работает с бэкендом ветки `backend` (FastAPI): `GET /api/status` (3 с), `GET /api/history` (10 с), `GET /api/incidents` (10 с), `POST /api/config` (с `X-API-Key`). Пороги и логика тревог живут только на сервере. Подробности и известные проблемы бэкенда: `API.md`.
+Работает с бэкендом ветки `backend` (FastAPI): `GET /api/status` (3 с), `GET /api/history` (10 с), `GET /api/incidents` (10 с), `POST /api/config`. Пороги и логика тревог живут на сервере.
 
 ## Запуск
 ```
+cp .env.example .env     # указать VITE_PROXY и SERVERGUARD_API_KEY
 npm i
-npm run sim     # мок бэкенда на :8000, по контракту из ответа Артаа
-npm run dev     # приложение, /api проксируется на VITE_PROXY (по умолчанию :8000)
+npm run dev              # /api проксируется на VITE_PROXY, ключ добавляется на сервере dev
 ```
-Настоящий бэкенд сейчас не стартует (см. API.md). Когда заработает: `VITE_PROXY=http://localhost:8000 npm run dev`.
+Без бэкенда: `npm run sim` (мок на :8000, принимает ключ `SERVERGUARD_API_KEY` или `serverguard_secret_key_2026`).
 
-Клавиши мока: `b` блэкаут, `h` перегрев, `p` отказ сервера PWS, `x` обрыв радиосвязи, `o` шлюз молчит, `q` выход.
-
-## Настройка
-`.env`: `VITE_PROXY` (dev), `VITE_API_URL` (прод), `VITE_API_KEY` (только для локальной разработки, см. API.md).
+Ключ X-API-Key добавляет прокси (vite.config.ts), в браузер он не попадает. В проде то же должен делать reverse-proxy.
 
 ## Структура
 - `src/api.ts` — zod-схемы и `req()` с таймаутом.
-- `src/store.ts` — опрос, хранилище, `saveConfig()` (только изменённые поля, с ключом).
-- `src/App.tsx` — экраны: Главная, Правила (пороги, влажность), Узлы, ЧП (с журналом событий).
+- `src/store.ts` — опрос, хранилище, `saveConfig()`.
+- `src/App.tsx` — экраны: Главная, Правила, Узлы, ЧП (журнал событий).
 - `sim/sim.mjs` — мок бэкенда.
+- `API.md` — контракт и известные проблемы бэкенда.

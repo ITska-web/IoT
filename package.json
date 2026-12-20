@@ -6,8 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "sim": "node sim/sim.mjs",
-    "schema": "tsx scripts/gen-schema.ts"
+    "sim": "node sim/sim.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",
