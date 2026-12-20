@@ -103,3 +103,9 @@ env/
 .vscode/
 .idea/
 >>>>>>> backend
+
+# --- Фронтенд ---
+IoT-frontend/node_modules/
+IoT-frontend/dist/
+IoT-frontend/static/
+*:Zone.Identifier

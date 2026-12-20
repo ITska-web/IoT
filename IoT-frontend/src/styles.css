@@ -1,0 +1,80 @@
+/* Один тон, без теней, без скруглений, без анимаций.
+   Цвет используется только там, где что-то пошло не так. */
+:root {
+  --bg: #111214;
+  --tx: #e6e4df;
+  --mut: #8b8d91;
+  --line: #2c2e33;
+  --alert: #e5484d;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; margin: 0; border-radius: 0; }
+html, body { background: var(--bg); }
+body {
+  color: var(--tx);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 15px;
+  line-height: 1.4;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  font-variant-numeric: tabular-nums;
+}
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+input { font: inherit; color: inherit; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 6px 0; width: 100%; }
+input:focus { outline: none; border-bottom-color: var(--tx); }
+
+.app { max-width: 480px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column; }
+header { padding: 18px 16px 12px; border-bottom: 1px solid var(--line); }
+header h1 { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+header p { color: var(--mut); font-size: 13px; margin-top: 2px; }
+header p.alert { color: var(--alert); }
+
+main { flex: 1; padding: 0 16px 24px; }
+section { padding: 16px 0; border-bottom: 1px solid var(--line); }
+section > h2 { font-size: 12px; font-weight: 600; color: var(--mut); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 10px; }
+
+.row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.row:first-child { border-top: 0; }
+.row .k { color: var(--mut); }
+.row .v { text-align: right; }
+.row .v.alert { color: var(--alert); }
+.row .sub { display: block; color: var(--mut); font-size: 13px; }
+
+.big { font-size: 40px; font-weight: 300; letter-spacing: -0.02em; line-height: 1.1; }
+.trio { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 4px; }
+.trio .k { color: var(--mut); font-size: 12px; }
+.trio .v { font-size: 22px; font-weight: 400; }
+
+.notice { padding: 12px 0; color: var(--alert); border-bottom: 1px solid var(--line); }
+.notice b { font-weight: 600; display: block; }
+.muted { color: var(--mut); font-size: 13px; }
+
+.note { color: var(--mut); font-size: 13px; padding: 12px 0; }
+.ev { display: grid; grid-template-columns: 120px 1fr; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.ev:first-child { border-top: 0; }
+.ev time { color: var(--mut); font-size: 12px; }
+.ev.crit span { color: var(--alert); }
+
+.field { padding: 12px 0; border-top: 1px solid var(--line); }
+.field:first-child { border-top: 0; }
+.field .top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.field .top small { display: block; color: var(--mut); font-size: 13px; }
+.field .top b { font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.field.changed .top b { text-decoration: underline; }
+input[type=range] { padding: 0; margin-top: 10px; accent-color: var(--tx); height: 18px; border: 0; }
+
+.action { width: 100%; padding: 12px 0; border-top: 1px solid var(--tx); border-bottom: 1px solid var(--tx); text-align: left; font-weight: 600; }
+.action:disabled { color: var(--mut); border-color: var(--line); cursor: default; }
+.status-line { font-size: 13px; padding-top: 8px; }
+
+nav { display: flex; border-top: 1px solid var(--line); position: sticky; bottom: 0; background: var(--bg); }
+nav button { flex: 1; padding: 14px 0 12px; color: var(--mut); font-size: 13px; position: relative; }
+nav button[aria-current="page"] { color: var(--tx); }
+nav button[aria-current="page"]::after { content: ""; position: absolute; left: 16px; right: 16px; bottom: 0; height: 2px; background: var(--tx); }
+nav .count { color: var(--alert); margin-left: 4px; }
+
+.offline { padding: 8px 16px; border-bottom: 1px solid var(--alert); color: var(--alert); font-size: 13px; }
+
+.link { color: var(--tx); text-decoration: underline; font-size: 14px; padding: 4px 0; }
+nav button { font-size: 12px; padding: 14px 0 12px; }
+.lbl { color: var(--mut); font-size: 13px; }
