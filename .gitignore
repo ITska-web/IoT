@@ -96,6 +96,9 @@ env/
 .env
 .env.local
 .env.*.local
+admin.json
+.tg_offset
+.deps-sha
 
 # IDE
 .vscode/
