@@ -1,10 +1,14 @@
 import asyncio
-from datetime import datetime, timezone, timedelta
-from typing import Optional, List
+import os
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from typing import Optional, List
 
-from fastapi import FastAPI, Depends, Header, HTTPException, Security, Query, Response
+from fastapi import FastAPI, Depends, HTTPException, Security, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc
 
@@ -16,13 +20,17 @@ from app.schemas import (
     HistoryPointSchema, IncidentOutSchema, SyncRequestSchema, SyncResponseSchema
 )
 from app.triage import evaluate_triage, send_telegram, triage_state
+from app.auth import verify_api_key
+from app.routes.telegram import router as telegram_router
+from app.routes.auth import router as auth_router
 
 _gateway_was_online: Optional[bool] = None
 
+
 async def heartbeat_watchdog():
     global _gateway_was_online
-    print("[WATCHDOG] 🐕 Фоновый воркер контроля пульса запущен (>30 с)")
-    
+    print("[WATCHDOG] Фоновый воркер контроля пульса запущен (>30 с)")
+
     while True:
         try:
             await asyncio.sleep(10)
@@ -47,14 +55,14 @@ async def heartbeat_watchdog():
 
                 if _gateway_was_online is True and not is_online:
                     _gateway_was_online = False
-                    msg = f"🚨 ПОТЕРЯ СВЯЗИ: Шлюз ServerGuard молчит {diff_sec} с (порог {threshold_sec} с)!"
+                    msg = f"Потеря связи: шлюз ServerGuard молчит {diff_sec} с (порог {threshold_sec} с)!"
                     db.add(Incident(severity="CRITICAL", type="GATEWAY_OFFLINE", message=msg))
                     await db.commit()
                     await send_telegram(f"<b>{msg}</b>")
 
                 elif _gateway_was_online is False and is_online:
                     _gateway_was_online = True
-                    msg = "✅ СВЯЗЬ ВОССТАНОВЛЕНА: Шлюз ServerGuard снова в сети."
+                    msg = "Связь восстановлена: шлюз ServerGuard снова в сети."
                     db.add(Incident(severity="OK", type="GATEWAY_ONLINE", message=msg))
                     await db.commit()
                     await send_telegram(f"<b>{msg}</b>")
@@ -67,11 +75,12 @@ async def heartbeat_watchdog():
         except Exception as e:
             print(f"[WATCHDOG ERROR]: {e}")
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-    
+
     async with async_session() as session:
         res = await session.execute(select(Config).where(Config.id == 1))
         if not res.scalar_one_or_none():
@@ -86,7 +95,10 @@ async def lifespan(app: FastAPI):
     except asyncio.CancelledError:
         pass
 
+
 app = FastAPI(title="ServerGuard IoT Backend API", version="1.0.0", lifespan=lifespan)
+app.include_router(telegram_router)
+app.include_router(auth_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -96,21 +108,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-async def verify_api_key(x_api_key: Optional[str] = Header(None)):
-    if not settings.SERVERGUARD_API_KEY or not settings.SERVERGUARD_API_KEY.strip():
-        raise HTTPException(
-            status_code=500,
-            detail="SERVERGUARD_API_KEY не задан в конфигурации (.env)"
-        )
-    if not x_api_key or x_api_key != settings.SERVERGUARD_API_KEY:
-        raise HTTPException(
-            status_code=403, 
-            detail="Доступ запрещен: отсутствует или неверен X-API-Key"
-        )
 
 @app.get("/health")
 async def healthcheck():
     return {"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()}
+
 
 @app.get("/api/metrics")
 async def prometheus_metrics(db: AsyncSession = Depends(get_db)):
@@ -137,6 +139,7 @@ async def prometheus_metrics(db: AsyncSession = Depends(get_db)):
             lines.append(f"serverguard_delta_t {last.delta_t:.1f}")
 
     return Response(content="\n".join(lines) + "\n", media_type="text/plain; version=0.0.4")
+
 
 @app.post("/api/telemetry")
 async def receive_telemetry(payload: TelemetryInSchema, db: AsyncSession = Depends(get_db)):
@@ -174,12 +177,13 @@ async def receive_telemetry(payload: TelemetryInSchema, db: AsyncSession = Depen
 
     # Возвращаем интервал в ответе, чтобы ESP32 подхватывала изменения без ребута!
     return {
-        "status": "ok", 
-        "severity": severity, 
+        "status": "ok",
+        "severity": severity,
         "active_incidents": incidents,
         "interval_s": cfg.send_interval_s,
         "send_interval_s": cfg.send_interval_s
     }
+
 
 @app.post("/api/sync", response_model=SyncResponseSchema)
 async def sync_gateway(req: SyncRequestSchema, db: AsyncSession = Depends(get_db)):
@@ -191,6 +195,7 @@ async def sync_gateway(req: SyncRequestSchema, db: AsyncSession = Depends(get_db
         send_interval_s=cfg.send_interval_s,
         ping_target_ip=cfg.ping_target_ip
     )
+
 
 @app.get("/api/status", response_model=StatusResponseSchema)
 async def get_status(db: AsyncSession = Depends(get_db)):
@@ -252,6 +257,7 @@ async def get_status(db: AsyncSession = Depends(get_db)):
         config=config_dict
     )
 
+
 @app.get("/api/history", response_model=List[HistoryPointSchema])
 async def get_history(
     limit: int = 60,
@@ -279,6 +285,7 @@ async def get_history(
         for r in rows
     ]
 
+
 @app.get("/api/incidents", response_model=List[IncidentOutSchema])
 async def get_incidents(limit: int = 50, db: AsyncSession = Depends(get_db)):
     res = await db.execute(select(Incident).order_by(desc(Incident.timestamp)).limit(limit))
@@ -294,6 +301,7 @@ async def get_incidents(limit: int = 50, db: AsyncSession = Depends(get_db)):
         for r in rows
     ]
 
+
 @app.post("/api/config", dependencies=[Security(verify_api_key)])
 async def update_config(payload: ConfigUpdateSchema, db: AsyncSession = Depends(get_db)):
     res = await db.execute(select(Config).where(Config.id == 1))
@@ -305,3 +313,18 @@ async def update_config(payload: ConfigUpdateSchema, db: AsyncSession = Depends(
 
     await db.commit()
     return {"status": "ok", "message": "Конфигурация успешно обновлена"}
+
+
+# --- Раздача фронтенда с того же порта (установленная программа) ---
+STATIC_DIR = Path(os.environ.get("CG_STATIC_DIR") or Path(__file__).resolve().parent.parent / "static")
+if STATIC_DIR.is_dir() and (STATIC_DIR / "index.html").exists():
+    app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def spa(full_path: str):
+        if full_path.startswith("api/") or full_path == "health":
+            raise HTTPException(status_code=404, detail="Not Found")
+        target = (STATIC_DIR / full_path).resolve()
+        if full_path and target.is_file() and STATIC_DIR.resolve() in target.parents:
+            return FileResponse(target)
+        return FileResponse(STATIC_DIR / "index.html")

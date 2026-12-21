@@ -1,20 +1,29 @@
 import os
+from pathlib import Path
 from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Корневая папка проекта (IoT/.env) и папка данных бэкенда (или CG_DATA_DIR в сборке)
+ROOT_DIR = Path(__file__).resolve().parents[2]
+DATA_DIR = Path(os.environ.get("CG_DATA_DIR") or Path(__file__).resolve().parent.parent)
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
 class Settings(BaseSettings):
-    # Автоматическое чтение из файла .env в корне проекта
+    # Сначала читаем корневой .env, затем локальный DATA_DIR/.env (при наличии)
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(str(ROOT_DIR / ".env"), str(DATA_DIR / ".env")),
         env_file_encoding="utf-8",
-        extra="ignore"
+        extra="ignore",
     )
 
     SERVERGUARD_API_KEY: str = ""
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
-    DATABASE_URL: str = "sqlite+aiosqlite:///./serverguard.db"
+    DATABASE_URL: str = "sqlite+aiosqlite:///" + (DATA_DIR / "serverguard.db").as_posix()
     TELEGRAM_BOT_TOKEN: str = ""
-    TELEGRAM_CHAT_ID: str = ""
+    TELEGRAM_CHAT_ID: str = ""          # необязательно: общий получатель, кроме подписчиков
+    TELEGRAM_BOT_USERNAME: str = ""     # необязательно: иначе берётся через getMe
+    TELEGRAM_API_BASE: str = "https://api.telegram.org"
 
     @property
     def cors_list(self) -> List[str]:
@@ -23,5 +32,6 @@ class Settings(BaseSettings):
     @property
     def allow_credentials(self) -> bool:
         return "*" not in self.cors_list
+
 
 settings = Settings()

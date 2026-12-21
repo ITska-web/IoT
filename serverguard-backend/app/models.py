@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from sqlalchemy import Column, Integer, Float, Boolean, String, DateTime
 from app.database import Base
 
+
 class Telemetry(Base):
     __tablename__ = "telemetry"
 
@@ -22,6 +23,7 @@ class Telemetry(Base):
     ping_server = Column(Boolean, default=False)
     ping_internet = Column(Boolean, default=False)
 
+
 class Config(Base):
     __tablename__ = "config"
 
@@ -35,8 +37,20 @@ class Config(Base):
     max_temp_out = Column(Float, default=45.0)
     max_delta_t = Column(Float, default=15.0)
 
+
+class Subscriber(Base):
+    """Получатель тревог: личный чат или группа Telegram."""
+    __tablename__ = "subscribers"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    chat_id = Column(String(32), unique=True, index=True)
+    title = Column(String(128), default="")
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 # Алиас для совместимости со старым кодом
 SystemConfig = Config
+
 
 class Incident(Base):
     __tablename__ = "incidents"
