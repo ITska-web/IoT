@@ -56,14 +56,39 @@ inline bool espnowReceiverInit() {
         return false;
     }
 
+    static const uint8_t pmk[16] = ESPNOW_PMK;
+    esp_err_t pmkStatus = esp_now_set_pmk(pmk);
+    if (pmkStatus != ESP_OK) {
+        Serial.printf("[ESP-NOW] ERROR: esp_now_set_pmk() failed (0x%X)\n", pmkStatus);
+        return false;
+    }
+
+    static const uint8_t rackMac[6] = RACK_NODE_MAC;
+    static const uint8_t lmk[16]    = ESPNOW_LMK;
+    esp_now_peer_info_t rackPeer;
+    memset(&rackPeer, 0, sizeof(rackPeer));
+    memcpy(rackPeer.peer_addr, rackMac, 6);
+    rackPeer.channel = 0; // Use current STA Wi-Fi channel
+    rackPeer.ifidx   = WIFI_IF_STA;
+    rackPeer.encrypt = true;
+    memcpy(rackPeer.lmk, lmk, 16);
+
+    esp_err_t peerStatus = esp_now_add_peer(&rackPeer);
+    if (peerStatus != ESP_OK) {
+        Serial.printf("[ESP-NOW] ERROR: esp_now_add_peer() failed (0x%X)\n", peerStatus);
+        return false;
+    }
+
     esp_err_t cbStatus = esp_now_register_recv_cb(_onEspNowRecv);
     if (cbStatus != ESP_OK) {
         Serial.printf("[ESP-NOW] ERROR: esp_now_register_recv_cb() failed (0x%X)\n", cbStatus);
         return false;
     }
 
-    Serial.printf("[ESP-NOW] Receiver initialized. Gateway MAC: %s | Wi-Fi CH: %d\n",
-                  WiFi.macAddress().c_str(), WiFi.channel());
+    Serial.printf("[ESP-NOW] Encrypted receiver (CCMP/AES-128) ready. Gateway MAC: %s | Rack Peer: %02X:%02X:%02X:%02X:%02X:%02X | Wi-Fi CH: %d\n",
+                  WiFi.macAddress().c_str(),
+                  rackMac[0], rackMac[1], rackMac[2], rackMac[3], rackMac[4], rackMac[5],
+                  WiFi.channel());
     return true;
 }
 
