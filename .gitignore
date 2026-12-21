@@ -1,5 +1,28 @@
-<<<<<<< HEAD
-# ============================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Виртуальное окружение
+.venv/
+venv/
+ENV/
+env/
+
+# База данных SQLite
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Локальные переменные окружения и секреты
+.env
+.env.local
+.env.*.local
+
+# IDE
+.vscode/
+.idea/# ============================================
 # .gitignore для репозитория 3D-моделей
 # ============================================
 
@@ -76,30 +99,3 @@ env.h
 secrets.h
 !env.example.h
 presentation/
-=======
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-
-# Виртуальное окружение
-.venv/
-venv/
-ENV/
-env/
-
-# База данных SQLite
-*.db
-*.db-journal
-*.db-wal
-*.db-shm
-
-# Локальные переменные окружения и секреты
-.env
-.env.local
-.env.*.local
-
-# IDE
-.vscode/
-.idea/
->>>>>>> backend
